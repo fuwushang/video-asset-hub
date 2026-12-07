@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  部署机（Mac mini）专用模板。仅示例，未安装、未在开发机执行。
+  安装前需：两卷已 APFS 格式化并固定卷名 HubSSD/HubHDD、直连、路径改成实际仓库位置。
+  安装：cp 本文件 ~/Library/LaunchAgents/com.videoassethub.plist 后编辑路径，
+        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.videoassethub.plist
+  启动脚本用 HUB_WAIT_VOLUMES=1，会先轮询等两卷挂载再起服务。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.videoassethub</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/Shared/video-asset-hub/scripts/start.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HUB_WAIT_VOLUMES</key><string>1</string>
+    <key>HUB_SSD_ROOT</key><string>/Volumes/HubSSD</string>
+    <key>HUB_HDD_ROOT</key><string>/Volumes/HubHDD</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Volumes/HubSSD/app/hub.out.log</string>
+  <key>StandardErrorPath</key><string>/Volumes/HubSSD/app/hub.err.log</string>
+</dict>
+</plist>

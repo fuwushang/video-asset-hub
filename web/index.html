@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>视频素材工具台</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- 启动占位：先校验会话，确认没登录才显示登录页，避免每次打开先闪一下登录框 -->
+  <div id="boot" class="boot-wrap"><div class="boot-card"><div class="brand big">视频素材工具台</div><p class="muted">正在检查登录状态…</p></div></div>
+
+  <div id="login" class="login-wrap hidden">
+    <div class="login-card">
+      <div class="brand big">视频素材工具台</div>
+      <p class="muted">成片入库 → 挑段裁切 → 打标入库 → 检索组合 → 合成出片</p>
+      <form id="login-form">
+        <label>账号<input name="username" autocomplete="username"></label>
+        <label>密码<input name="password" type="password" autocomplete="current-password"></label>
+        <button class="btn primary" type="submit">登录</button>
+      </form>
+      <div style="margin-top:6px">
+        <button class="btn ghost small" id="show-register">没有账号？注册一个</button>
+      </div>
+      <form id="register-form" class="hidden">
+        <label>账号<input name="username" placeholder="3–24 位字母/数字/下划线" autocomplete="username"></label>
+        <label>昵称<input name="name" placeholder="选填，显示用"></label>
+        <label>密码<input name="password" type="password" placeholder="至少 6 位" autocomplete="new-password"></label>
+        <button class="btn primary" type="submit">注册并登录</button>
+        <button class="btn ghost small" type="button" id="show-login">已有账号，返回登录</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app" class="app hidden">
+    <aside class="sidebar">
+      <div class="brand">视频素材工具台</div>
+      <nav id="nav"></nav>
+      <div id="service-status" class="service-status" title="每 2 分钟自动检查一次后端服务">
+        <span class="status-dot"></span><span class="status-text">检测中…</span>
+      </div>
+      <div class="sidebar-foot">
+        <div id="user-chip" class="user-chip"></div>
+        <button id="admin-entry" class="btn ghost small hidden">系统管理</button>
+        <button id="logout" class="btn ghost small">退出登录</button>
+      </div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div><h1 id="page-title"></h1><p id="page-sub" class="muted small"></p></div>
+        <div class="top-actions"><span id="save-hint" class="save-hint"></span></div>
+      </header>
+      <div id="page" class="page"></div>
+    </main>
+  </div>
+
+  <!-- 页签切换时把入库 iframe 暂存在这里；留在 DOM 树内才不会重新加载下载页 -->
+  <div id="frame-park" class="hidden"></div>
+  <div id="modal" class="modal hidden"><div class="modal-box"><button class="modal-close" id="modal-close">×</button><div id="modal-body"></div></div></div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

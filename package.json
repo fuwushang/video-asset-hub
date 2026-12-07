@@ -1,0 +1,23 @@
+{
+  "name": "video-asset-hub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "素材下载页（商品 ID + 视频链接 → 外置 HDD，自动切片打 TAG）+ 素材工具台（挑段裁切 / 打标 / 组合 / 出片）",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "bash scripts/start.sh",
+    "stop": "bash scripts/stop.sh",
+    "dev": "node server/index.js",
+    "dev:hub": "node server/index.js",
+    "seed:demo": "node scripts/seed-demo.js",
+    "test:flow": "node scripts/test-flow.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.8.1",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  }
+}

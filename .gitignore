@@ -1,0 +1,14 @@
+node_modules/
+.env
+.dev-data/
+*.log
+.DS_Store
+.hub.pid
+.wujie.pid
+*.db
+*.db-shm
+*.db-wal
+login.yaml
+scripts/test-flow.js
+
+*.bak-before-accounts
