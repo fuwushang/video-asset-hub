@@ -43,6 +43,8 @@ app.use('/api/compositions', require('./routes/compositions'));
 app.use('/api/audit', require('./routes/audit'));
 app.use('/api/ingest', require('./routes/ingest'));
 app.use('/api/ingest-test', require('./routes/ingest-test'));
+app.use('/api/hub-contract', require('./routes/hub-contract'));
+app.use('/api/videogen', require('./routes/videogen'));
 
 // 健康检查：侧边栏状态灯每 2 分钟轮询一次。故意不要求登录，
 // 否则会话过期时会误判成「后端服务异常」；会话问题由登录流程自己处理。

@@ -80,7 +80,11 @@ function startHealthCheck() {
 }
 
 function openModal(html) { $('#modal-body').innerHTML = html; $('#modal').classList.remove('hidden'); }
-function closeModal() { $('#modal').classList.add('hidden'); $('#modal-body').innerHTML = ''; state.modalCtx = {}; }
+function closeModal() {
+  // 关闭前停播弹窗内的视频，避免关掉后还有声音
+  const v = $('#fin-preview-video'); if (v) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch { /* noop */ } }
+  $('#modal').classList.add('hidden'); $('#modal-body').innerHTML = ''; state.modalCtx = {};
+}
 function hint(text) { $('#save-hint').textContent = text || ''; }
 
 /* ---------- 页签快照：切回来先显示原内容，再后台静默刷新 ----------
@@ -139,9 +143,11 @@ const PAGES = [
   { id: 'pending', title: '待打标', sub: '摘要 + 题材 + 顺序位，填完才能入库', icon: '②', owner: true, hidden: true },
   { id: 'library', title: '素材库', sub: '按题材、顺序位、授权状态筛选已入库切片', icon: '③' },
   { id: 'dashboard', title: '汇总看板', sub: '真实切片统计、TAG 分布、配方与产出记录', icon: '④' },
-  { id: 'compose', title: '组合台', sub: '把切片排成序列，保存配方并导出成片', icon: '⑤' },
-  { id: 'outputs', title: '我的成片', sub: '查看产出与配方，反查用了哪些切片', icon: '⑥' },
-  { id: 'taglib', title: 'Tag 库管理', sub: '集中维护 Tag，给素材库切片选用', icon: '⑦' },
+  { id: 'videogen', title: '视频生成', sub: '选商品、填提示词，交给 WorkBuddy 按流程生成视频', icon: '⑤' },
+  { id: 'finished', title: '成品视频', sub: '按商品查看已生成的成品视频，可预览与下载', icon: '⑥' },
+  { id: 'outputs', title: '我的成片', sub: '查看产出与配方，反查用了哪些切片', icon: '⑦' },
+  { id: 'taglib', title: 'Tag 库管理', sub: '集中维护 Tag，给素材库切片选用', icon: '⑧' },
+  { id: 'v3lib', title: '内容库 V3', sub: 'hub-contract-v3.0 事实包导入与 B轴/A轴检索', icon: '⑨' },
 ];
 const isPageHidden = id => !!PAGES.find(p => p.id === id)?.hidden;
 
@@ -173,6 +179,9 @@ async function boot() {
   $('#logout').addEventListener('click', async () => { await api('/auth/logout', { method: 'POST' }); location.reload(); });
   $('#admin-entry').addEventListener('click', openAdmin);
   $('#modal-close').addEventListener('click', closeModal);
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('#modal').classList.contains('hidden')) closeModal();
+  });
   $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
   document.addEventListener('click', onClick);
   document.addEventListener('change', onChange);
@@ -262,13 +271,17 @@ async function render(opts = {}) {
   const token = ++renderToken; // 渲染代号：只有本次渲染的写入生效，迟到的旧代号被丢弃
   const p = PAGES.find(x => x.id === page);
   if (page !== 'sources' && state.sourcePoller) { clearInterval(state.sourcePoller); state.sourcePoller = null; }
+  if (page !== 'videogen') {
+    if (VG_STATE.poller) { clearInterval(VG_STATE.poller); VG_STATE.poller = null; }
+    vgStopTicker();
+  }
   $('#page-title').textContent = p.title; $('#page-sub').textContent = p.sub;
-  hint(state.selected.length ? `本次挑选：${state.selected.length} 段` : '');
+  hint('');
   if (!opts.silent && state.page === page) setPageHtml('<div class="empty">加载中…</div>');
   try {
     await ({ sources: renderSources, 'ingest-test': renderIngestTest, pending: renderPending, library: renderLibrary,
       dashboard: (SHOW_LEGACY_DASHBOARD ? renderDashboard : renderDashboardReal),
-      compose: renderCompose, outputs: renderOutputs, taglib: renderTagLibrary })[page](token);
+      videogen: renderVideoGen, finished: renderFinished, outputs: renderOutputs, taglib: renderTagLibrary, v3lib: renderV3Lib })[page](token);
     if (state.page === page) savePageSnapshot(page);
   } catch (e) {
     if (state.page === page) setPageHtml(`<div class="empty">加载失败：${esc(e.message)}</div>`);
@@ -306,8 +319,12 @@ async function renderSources(token) {
     if (!g) { g = { key, date: d, items: [] }; groups.push(g); }
     g.items.push({ ...s, _d: d });
   }
-  // 对外访问时隧道会给出 HTTPS 地址；没有隧道则退回本机同端口拼接（行为不变）
-  const ingestUrl = ing.publicUrl ? ing.publicUrl + '/' : `${location.protocol}//${location.hostname}:${ing.port}/`;
+  // 本地访问：iframe 一律用「当前 hostname + 下载页端口」，和外部地址完全无关；
+  // 隧道没起、.env 里 publicUrl 是死链也不影响本地入库。
+  // 只有从 HTTPS 隧道访问时（两个服务是不同域名 hub/dl），才用隧道给出的 dl 地址。
+  const ingestUrl = (location.protocol === 'https:' && ing.publicUrl)
+    ? ing.publicUrl + '/'
+    : `${location.protocol}//${location.hostname}:${ing.port}/`;
   // 复用 iframe 实例：切换页签只把节点摘下来，不销毁，切回来时原页面不重新加载
   let frame = state.ingestFrame;
   if (ing.available) {
@@ -617,6 +634,153 @@ async function copyText(text) {
   }
 }
 
+/* ================= 内容库 V3（hub-contract-v3.0） =================
+   与工具台自己的 tags.json 打标链路并存：这里消费生产端交付的四对象事实包。
+   B 轴=画面窗筛选（scene_type/shot_method/product_contact_stage/has_face）；
+   A 轴=说服结构（phase/hec_code）。混剪检索默认只放静音校验通过的作品。 */
+const V3_FILTER = {
+  mode: 'clips',            // clips | groups | videos
+  hasFace: '', shotMethod: '', contactStage: '', sceneType: '', fillState: '',
+  phase: '', hecCode: '', sourceVideoId: '', verifiedOnly: true,
+};
+let V3_PAYLOAD_TEXT = '';    // 导入框里粘贴的 JSON
+let V3_MEDIA_MAP = '';       // reuse_file_path -> 本地静音文件路径（JSON 字符串，联调用）
+
+function v3OptEnum(vals, cur, allLabel) {
+  return `<option value="">${allLabel}</option>` + vals.map(v => {
+    const k = typeof v === 'string' ? v : v.k;
+    return `<option value="${esc(k)}" ${cur === k ? 'selected' : ''}>${esc(k)}${typeof v === 'object' && v.n ? ` (${v.n})` : ''}</option>`;
+  }).join('');
+}
+
+async function renderV3Lib(token) {
+  const [stats, videos] = await Promise.all([api('/hub-contract/stats'), api('/hub-contract/videos')]);
+  if (state.page !== 'v3lib' || (token !== undefined && token !== renderToken)) return;
+  let clips = { items: [], total: 0 }, groups = { items: [], total: 0 };
+  try {
+    if (V3_FILTER.mode === 'clips') {
+      const qs = new URLSearchParams();
+      for (const [k, val] of [['has_face', V3_FILTER.hasFace], ['shot_method', V3_FILTER.shotMethod],
+        ['product_contact_stage', V3_FILTER.contactStage], ['scene_type', V3_FILTER.sceneType],
+        ['product_fill_state', V3_FILTER.fillState], ['source_video_id', V3_FILTER.sourceVideoId]]) {
+        if (val) qs.set(k, val);
+      }
+      qs.set('verifiedOnly', V3_FILTER.verifiedOnly ? '1' : '0');
+      clips = await api('/hub-contract/clips?' + qs.toString());
+    } else if (V3_FILTER.mode === 'groups') {
+      const qs = new URLSearchParams();
+      if (V3_FILTER.phase) qs.set('phase', V3_FILTER.phase);
+      if (V3_FILTER.hecCode) qs.set('hec_code', V3_FILTER.hecCode);
+      if (V3_FILTER.sourceVideoId) qs.set('source_video_id', V3_FILTER.sourceVideoId);
+      groups = await api('/hub-contract/groups?' + qs.toString());
+    }
+  } catch (e) { /* 空库时接口可能返回空，不阻断渲染 */ }
+  if (state.page !== 'v3lib' || (token !== undefined && token !== renderToken)) return;
+
+  setPageHtml(`
+    <div class="notice">生产端 <code>commerce-video-diagnosis</code> 交付的 <b>hub-contract-v3.0</b> 四对象事实包在此整体入库。
+      <b>B 轴</b>按画面窗标签检索静音切片，<b>A 轴</b>按 H/E/C 说服结构取语义组；混剪检索默认只显示静音校验通过的作品。</div>
+    <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:14px">
+      <span class="pill biz">作品 ${stats.videos}</span><span class="pill biz">版本 ${stats.versions}</span>
+      <span class="pill struct">切片 ${stats.clips}</span><span class="pill struct">画面窗 ${stats.visualSpans}</span>
+      <span class="pill hec">语义组 ${stats.semanticGroups}</span>
+      <span class="pill ${stats.mediaVerifiedVideos ? 'manual' : 'biz'}">静音通过 ${stats.mediaVerifiedVideos}/${stats.videos}</span>
+    </div>
+
+    <div class="card" style="margin-bottom:14px">
+      <div class="meta" style="font-weight:600;margin-bottom:8px">导入事实包（v3.0 载荷 JSON）</div>
+      <div class="row" style="gap:8px;align-items:flex-start">
+        <textarea id="v3-payload" rows="4" placeholder='粘贴完整 hub-contract-v3.0 JSON（含 contract_version/video/clips/visual_spans/semantic_groups）' style="flex:1;min-width:320px;font-family:monospace;font-size:12px">${esc(V3_PAYLOAD_TEXT)}</textarea>
+        <div style="display:flex;flex-direction:column;gap:6px;min-width:180px">
+          <button class="btn small" data-act="v3-pick-file">从文件读取</button>
+          <button class="btn small" data-act="v3-validate">只校验不入库</button>
+          <button class="btn small primary" data-act="v3-import">校验并导入</button>
+        </div>
+      </div>
+      <div class="muted small" style="margin-top:6px">联调：载荷里的 <code>reuse_file_path</code> 是生产端路径，本机校验需映射。填下面的映射 JSON，例如 <code>{"/生产端/原路径":"/本机/静音.mp4"}</code>：</div>
+      <input id="v3-media-map" rows="1" value="${esc(V3_MEDIA_MAP)}" placeholder='{"生产端路径":"本机静音文件路径"}' style="width:100%;margin-top:6px;font-family:monospace;font-size:12px">
+      <div id="v3-import-result" class="muted small" style="margin-top:8px"></div>
+    </div>
+
+    <div class="lib-tabs" style="margin-bottom:12px">
+      <button class="lib-tab ${V3_FILTER.mode === 'clips' ? 'on' : ''}" data-act="v3-mode" data-mode="clips">B 轴 · 查切片</button>
+      <button class="lib-tab ${V3_FILTER.mode === 'groups' ? 'on' : ''}" data-act="v3-mode" data-mode="groups">A 轴 · 查结构</button>
+      <button class="lib-tab ${V3_FILTER.mode === 'videos' ? 'on' : ''}" data-act="v3-mode" data-mode="videos">作品版本</button>
+    </div>
+
+    ${V3_FILTER.mode === 'clips' ? `
+    <div class="card" style="margin-bottom:12px">
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <label class="muted small">露脸</label>
+        <select data-v3="hasFace">${v3OptEnum([{ k: '0', n: stats.visualSpans }, { k: '1' }], V3_FILTER.hasFace, '全部')}</select>
+        <label class="muted small">场景</label><select data-v3="sceneType">${v3OptEnum(stats.sceneTypes, V3_FILTER.sceneType, '全部场景')}</select>
+        <label class="muted small">拍法</label><select data-v3="shotMethod">${v3OptEnum(stats.shotMethods, V3_FILTER.shotMethod, '全部拍法')}</select>
+        <label class="muted small">接触阶段</label><select data-v3="contactStage">${v3OptEnum(stats.productContactStages, V3_FILTER.contactStage, '全部阶段')}</select>
+        <label class="muted small">容器状态</label><select data-v3="fillState">${v3OptEnum(stats.productFillStates, V3_FILTER.fillState, '全部')}</select>
+        <label class="muted small"><input type="checkbox" data-v3="verifiedOnly" ${V3_FILTER.verifiedOnly ? 'checked' : ''}> 仅静音通过</label>
+        <button class="btn small" data-act="v3-filter-clear">清空筛选</button>
+      </div>
+    </div>
+    ${v3ClipsHtml(clips)}` : ''}
+
+    ${V3_FILTER.mode === 'groups' ? `
+    <div class="card" style="margin-bottom:12px">
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+        <label class="muted small">阶段</label><select data-v3="phase">${v3OptEnum(stats.phases.map(p => p.k || '(无)'), V3_FILTER.phase, '全部阶段')}</select>
+        <label class="muted small">HEC</label><select data-v3="hecCode">${v3OptEnum(stats.hecCodes.map(c => c.k || '(无)'), V3_FILTER.hecCode, '全部 HEC')}</select>
+        <button class="btn small" data-act="v3-filter-clear">清空筛选</button>
+      </div>
+    </div>
+    ${v3GroupsHtml(groups)}` : ''}
+
+    ${V3_FILTER.mode === 'videos' ? v3VideosHtml(videos) : ''}
+  `);
+}
+
+function v3ClipsHtml(data) {
+  if (!data.items.length) return '<div class="empty">没有匹配的切片。先在上面导入事实包，或调整筛选条件。</div>';
+  return `<div class="notice small">命中 <b>${data.total}</b> 条画面窗 · 静音路径为混剪可用文件（<code>visual_only</code>）</div>
+    <div class="card" style="overflow:auto"><table><thead><tr>
+      <th>clip_id</th><th>画面窗标签（B 轴）</th><th>局部秒</th><th>静音切片路径</th><th>静音校验</th></tr></thead><tbody>
+      ${data.items.map(c => `<tr>
+        <td><code title="${esc(c.clip_id)}">${esc(c.clip_id.slice(0, 12))}…</code><div class="muted small">${esc(c.source_video_id?.slice(0, 10) || '')} · rev ${esc(String(c.tag_rev || '').slice(0, 8))}</div></td>
+        <td class="small">${c.has_face ? '<span class="pill manual">露脸</span>' : '<span class="pill">无脸</span>'}
+          <span class="pill struct">${esc(c.scene_type || '')}</span><span class="pill struct">${esc(c.shot_method || '')}</span>
+          <span class="pill biz">${esc(c.product_contact_stage || '')}</span></td>
+        <td class="muted small">${Number(c.local_start_sec || 0).toFixed(1)}–${Number(c.local_end_sec || 0).toFixed(1)}s</td>
+        <td class="muted small" style="max-width:280px;word-break:break-all">${esc(c.clip_rel_path || '')}</td>
+        <td>${c.media_verified ? '<span class="pill manual">通过</span>' : '<span class="pill biz">未校验</span>'}</td>
+      </tr>`).join('')}
+    </tbody></table></div>`;
+}
+
+function v3GroupsHtml(data) {
+  if (!data.items.length) return '<div class="empty">没有匹配的语义组。调整阶段/HEC 筛选，或先导入事实包。</div>';
+  return `<div class="notice small">命中 <b>${data.total}</b> 个语义组 · 每组列出跨切片 H/E/C 结构与局部 clip_parts</div>
+    ${data.items.map(g => `<div class="card" style="margin-bottom:10px">
+      <div class="meta"><b>${esc(g.phase || '—')} · ${esc(g.hecCode || '—')}</b> · 第 ${g.ordinal} 组 · ${esc(g.title || '')}
+        <span class="pill ${g.mediaVerified ? 'manual' : 'biz'}">${g.mediaVerified ? '静音通过' : '静音未校验'}</span></div>
+      <div class="muted small" style="margin-top:6px">作品 ${esc(String(g.sourceVideoId || '').slice(0, 12))} · rev ${esc(String(g.tagRev || '').slice(0, 8))} · 证据 ${g.evidenceRefs?.length || 0} 条 · ${esc(g.evidenceStatus || '')}</div>
+      <div class="muted small" style="margin-top:6px">clip_ids：${(g.clipIds || []).map(c => `<code>${esc(c.slice(0, 10))}…</code>`).join(' ') || '—'}</div>
+      <div class="muted small" style="margin-top:4px">clip_parts：${(g.clipParts || []).map(p => `<code>${esc(String(p.clip_id || '').slice(0, 8))}[${p.start_pts}–${p.end_pts}]</code>`).join(' ') || '—'}</div>
+    </div>`).join('')}`;
+}
+
+function v3VideosHtml(videos) {
+  if (!videos.length) return '<div class="empty">库里还没有作品。先在上面导入 v3.0 事实包，或在导入框里只校验预览。</div>';
+  return `<div class="card" style="overflow:auto"><table><thead><tr>
+    <th>source_video_id</th><th>tag_rev（版本）</th><th>路由</th><th>结构序列</th><th>对象数</th><th>静音</th><th>导入时间</th>
+  </tr></thead><tbody>${videos.map(v => `<tr>
+    <td><code>${esc(String(v.sourceVideoId).slice(0, 14))}…</code></td>
+    <td class="muted small">${esc(String(v.tagRev).slice(0, 14))}</td>
+    <td><span class="pill struct">${esc(v.contentRoute || '—')}</span></td>
+    <td>${(v.structureSequence || []).map(x => `<span class="pill hec">${esc(x)}</span>`).join('') || '—'}</td>
+    <td class="muted small">${v.counts?.clips || 0} 片 / ${v.counts?.visualSpans || 0} 窗 / ${v.counts?.semanticGroups || 0} 组</td>
+    <td>${v.mediaVerified ? '<span class="pill manual">通过</span>' : `<span class="pill biz" title="${esc(v.mediaVerifyDetail || '')}">未校验</span>`}</td>
+    <td class="muted small">${esc(String(v.importedAt || '').slice(0, 19))}</td>
+  </tr>`).join('')}</tbody></table></div>`;
+}
+
 /** 素材库页签条：只保留「按商品 ID 浏览」一个入口 */
 function libTabs() {
   return `<div class="lib-tabs">
@@ -629,7 +793,8 @@ function libTabs() {
   </div>`;
 }
 
-const segPickedBar = () => `<div class="muted small seg-picked-bar">组合台已挑 <b id="seg-picked-count">${state.selected.length}</b> 段 <button class="btn small" data-act="goto" data-page="compose">去组合台 →</button></div>`;
+// 组合台页签已改为「视频生成」，state.selected 挑选机制保留在底层但不再对外暴露入口
+const segPickedBar = () => '';
 
 /** 单个切片卡片：两个页签共用 —— 预览图 / TAG / 视频预览 / 加 Tag / 放到当前组合台 */
 function segCardHtml(s) {
@@ -654,7 +819,7 @@ function segCardHtml(s) {
           <div class="row" style="margin-top:10px">
             <button class="btn small" data-act="seg-preview" data-id="${esc(s.id)}">预览</button>
             <button class="btn small" data-act="seg-add-tag" data-guid="${esc(s.guid)}">+ Tag</button>
-            <button class="btn small primary" data-act="seg-promote" data-id="${esc(s.id)}">${state.promoted.get(s.id) ? '✓ 已加入组合台' : '放到当前组合台'}</button>
+            <button class="btn small danger" data-act="seg-delete" data-id="${esc(s.id)}" data-guid="${esc(s.guid)}" data-label="${esc(s.segmentId)}">删除</button>
           </div>
         </div>
       </div>`;
@@ -710,7 +875,7 @@ function hecSegCardHtml(s, bucket) {
       <div class="row" style="margin-top:10px">
         <button class="btn small" data-act="seg-preview" data-id="${esc(s.id)}">预览</button>
         <button class="btn small" data-act="seg-add-tag" data-guid="${esc(s.guid)}">+ Tag</button>
-        <button class="btn small primary" data-act="seg-promote" data-id="${esc(s.id)}">${state.promoted.get(s.id) ? '✓ 已加入' : '入组合台'}</button>
+        <button class="btn small danger" data-act="seg-delete" data-id="${esc(s.id)}" data-guid="${esc(s.guid)}" data-label="${esc(s.segmentId)}">删除</button>
       </div>
     </div>
   </div>`;
@@ -773,7 +938,6 @@ function productHecSegmentsHtml(productId, bucket, code, data) {
     <div class="muted small" style="margin-top:6px">
       ${active.length ? `已选 <b>${active.length}</b> 个标签（同时符合）：${active.map(t => `<b>${esc(chosenLabel(t))}</b>`).join(' + ')} · ` : ''}
       共 <b>${data.total}</b> 段${data.rawTotal && data.rawTotal !== data.total ? ` / 原 ${data.rawTotal} 段` : ''}${HEC_FILTER.q ? ` · 搜索「${esc(HEC_FILTER.q)}」` : ''}
-      · 组合台已挑 <b>${state.selected.length}</b> 段
     </div>
   </div>`;
   const empty = data.rawTotal && data.rawTotal !== data.total
@@ -850,7 +1014,6 @@ async function renderLibrary(token) {
       <div class="muted small" style="margin-top:6px">
         ${SEG_FILTER.tags.length ? `已选 <b>${SEG_FILTER.tags.length}</b> 个标签（同时符合）：${SEG_FILTER.tags.map(t => `<b>${esc(chosenLabel(t))}</b>`).join(' + ')} · ` : ''}
         共 <b>${data.total}</b> 段${SEG_FILTER.q ? ` · 搜索「${esc(SEG_FILTER.q)}」` : ''}
-        · 组合台已挑 <b id="seg-picked-count">${state.selected.length}</b> 段 <button class="btn small" data-act="goto" data-page="compose">去组合台 →</button>
         ${SEG_FILTER.tags.length ? '<button class="btn small" data-act="seg-clear-tags">清除所选标签</button>' : ''}
       </div>
     </div>
@@ -1041,12 +1204,11 @@ async function renderDashboardReal(token) {
   const reused = d.topReused || [];
 
   writeIfPage(`
-    <div class="notice">数字来自<b>外置盘上真实下载并切好 TAG 的素材</b>（与素材库同源，实时扫描 <code>tags.json</code>），以及组合台配方 / 导出记录。旧的手动打标流程统计已隐藏（代码保留，可一键切回）。</div>
+    <div class="notice">数字来自<b>外置盘上真实下载并切好 TAG 的素材</b>（与素材库同源，实时扫描 <code>tags.json</code>），以及历史配方 / 导出记录。旧的手动打标流程统计已隐藏（代码保留，可一键切回）。</div>
     <div class="grid stat-grid">
       <div class="stat"><div class="label">真实切片段数</div><div class="value">${d.realSegments ?? 0}</div></div>
       <div class="stat"><div class="label">商品数</div><div class="value">${d.realProducts ?? 0}</div></div>
       <div class="stat"><div class="label">源视频数</div><div class="value">${d.realVideos ?? 0}</div></div>
-      <div class="stat"><div class="label">组合台当前已选</div><div class="value">${state.selected.length}</div></div>
       <div class="stat"><div class="label">保存的配方</div><div class="value">${d.compositions ?? 0}</div></div>
       <div class="stat"><div class="label">已导出成片</div><div class="value" style="color:var(--ok)">${d.exported ?? 0}</div></div>
     </div>
@@ -1075,6 +1237,197 @@ async function renderDashboardReal(token) {
 }
 
 /* ---------- ⑤ 组合台 ---------- */
+/* ---------- ⑤ 视频生成（选商品 + 提示词 → 交给 WorkBuddy 按流程生成） ---------- */
+const VG_STATE = { product: '', prompt: '', jobs: [], poller: null, ticker: null };
+const FIN_STATE = { product: '' };
+// 后台 AI 执行器（CodeBuddy CLI）的登录命令；网页账号登录与此无关，登录态失效时要用的是它
+const VG_CLI_LOGIN = '/Users/chenrun/.workbuddy/binaries/node/platforms/darwin-arm64/versions/22.23.4-6/bin/codebuddy';
+
+/* 任务计时：总时长（一直涨到结束）+ 当前阶段时长（换阶段清零）。
+   每秒只更新时长数字，不重绘整张任务表，避免打断提示词输入。 */
+function fmtDur(ms) {
+  if (!Number.isFinite(ms) || ms < 0) ms = 0;
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+  const p = n => String(n).padStart(2, '0');
+  return h ? `${h}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
+}
+function vgStopTicker() { if (VG_STATE.ticker) { clearInterval(VG_STATE.ticker); VG_STATE.ticker = null; } }
+function vgTickDurs() {
+  $$('.vg-dur').forEach(el => {
+    const start = Date.parse(el.dataset.durStart);
+    if (!start || Number.isNaN(start)) { el.textContent = '—'; return; }
+    const end = el.dataset.durEnd ? Date.parse(el.dataset.durEnd) : Date.now();
+    el.textContent = fmtDur(Math.max(0, end - start));
+  });
+}
+function vgEnsureTicker() {
+  if (VG_STATE.ticker) return;
+  vgTickDurs();
+  VG_STATE.ticker = setInterval(vgTickDurs, 1000);
+}
+/** 时长单元格：kind=total 用 startedAt(回退 createdAt)；kind=stage 用 stageStartedAt，未进阶段显示 — */
+function vgDurCell(j, kind) {
+  const endAttr = (j.status === 'done' || j.status === 'failed') && j.finishedAt
+    ? ` data-dur-end="${esc(j.finishedAt)}"` : '';
+  // 老任务无 startedAt：总时长回退到首条进度时间（真实开工点），比提交时间更准
+  const firstProgress = (j.progress || []).find(p => p.at)?.at;
+  const start = kind === 'total'
+    ? (j.startedAt || firstProgress || j.createdAt || '')
+    : (j.stageStartedAt || '');
+  if (!start) return '<span class="muted">—</span>';
+  return `<span class="vg-dur" data-dur-start="${esc(start)}"${endAttr}>—</span>`;
+}
+
+/* 视频生成任务进度轮询：有任务在跑时每 2.5s 拉一次，自动刷新当前页 */
+function vgStopPoll() { if (VG_STATE.poller) { clearInterval(VG_STATE.poller); VG_STATE.poller = null; } }
+function vgEnsurePoll() {
+  if (VG_STATE.poller) return;
+  VG_STATE.poller = setInterval(async () => {
+    try {
+      const d = await api('/videogen/jobs?limit=20');
+      const jobs = d.jobs || [];
+      const active = jobs.some(j => j.status === 'running');
+      VG_STATE.jobs = jobs;
+      // 只重绘任务表区域，避免打断提示词输入
+      const box = $('#vg-jobs-box');
+      if (box) { box.innerHTML = vgJobsHtml(jobs); vgTickDurs(); }
+      if (!active) vgStopPoll();
+    } catch { /* 轮询失败不打扰 */ }
+  }, 2500);
+}
+function vgStageBar(j) {
+  if (j.status === 'done') return '<span class="pill ok">已完成</span>';
+  if (j.status === 'failed') {
+    const reason = String(j.note || '未知原因').replace(/^失败：/, '');
+    // 登录态失效是本次最常见的失败，给一句话修复指引；原因全文另见「详情」弹窗
+    const isLogin = /登录|login|401|authentication|unauthorized/i.test(reason);
+    return `<div style="min-width:180px;max-width:320px">
+      <span class="pill danger">失败</span>
+      <div style="color:var(--danger,#e06060);font-size:12px;margin-top:4px;line-height:1.45;word-break:break-word">${esc(reason)}</div>
+      ${isLogin ? '<div style="color:var(--warn,#f2b544);font-size:11px;margin-top:3px">后台 CLI 登录已过期 · 点右侧「详情」看登录步骤</div>' : ''}
+    </div>`;
+  }
+  if (j.status === 'running') {
+    const st = j.stage || {};
+    const cur = st.current || 0, total = st.total || 7;
+    const pct = Math.round(cur / total * 100);
+    return `<div style="min-width:150px">
+      <div class="muted small" style="margin-bottom:3px">${cur ? `阶段 ${cur}/${total} · ${esc(st.label || '')}` : '正在启动…'}</div>
+      <div style="height:6px;background:var(--line,#333);border-radius:4px;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--accent,#4c8bf5)"></div></div></div>`;
+  }
+  return '<span class="pill warn">待处理</span>';
+}
+function vgJobsHtml(jobs) {
+  if (!jobs.length) return '<div class="empty small">还没有生成任务。</div>';
+  const latestFailed = jobs.find(j => j.status === 'failed');
+  const failBanner = latestFailed ? (() => {
+    const reason = String(latestFailed.note || '未知原因').replace(/^失败：/, '');
+    const isLogin = /登录|login|401|authentication|unauthorized/i.test(reason);
+    return `<div class="notice danger-zone" style="margin-bottom:14px">
+      <div style="font-weight:600;color:#ffb4b4">最近一次生成失败：${esc(reason)}</div>
+      ${isLogin ? `<div style="margin-top:8px;line-height:1.7">
+        原因：网页账号是正常的，但后台真正干活的 <b>CodeBuddy CLI</b> 登录态过期了。修复步骤：<br>
+        ① 在「终端」里粘贴运行：<code style="background:#0008;padding:2px 7px;border-radius:4px;user-select:all">${esc(VG_CLI_LOGIN)}</code><br>
+        ② 进入交互界面后输入 <code style="background:#0008;padding:2px 7px;border-radius:4px">/login</code>，按提示在浏览器完成登录；若已经登录过，先输入 <code style="background:#0008;padding:2px 7px;border-radius:4px">/logout</code> 再 <code style="background:#0008;padding:2px 7px;border-radius:4px">/login</code>。<br>
+        ③ 回到本页，点失败那行的「重试」即可。
+      </div>` : '<div class="muted small" style="margin-top:6px">点该行「详情」查看完整执行日志定位原因。</div>'}
+    </div>`;
+  })() : '';
+  return `${failBanner}<div style="overflow:auto"><table><thead><tr><th>任务</th><th>商品</th><th>提示词</th><th>进度</th><th>总时长</th><th>本阶段</th><th>提交时间</th><th>最新动作</th><th>操作</th></tr></thead><tbody>
+    ${jobs.map(j => `<tr>
+      <td class="muted small">${esc(j.id.slice(0, 16))}</td>
+      <td>${esc(j.productId)}</td>
+      <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.prompt)}">${esc(j.prompt)}</td>
+      <td>${vgStageBar(j)}</td>
+      <td class="muted small" style="white-space:nowrap;font-variant-numeric:tabular-nums">${vgDurCell(j, 'total')}</td>
+      <td class="muted small" style="white-space:nowrap;font-variant-numeric:tabular-nums">${vgDurCell(j, 'stage')}</td>
+      <td class="muted small">${esc((j.createdAt || '').slice(0, 16).replace('T', ' '))}</td>
+      <td class="muted small" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(j.note || '')}">${esc(j.note || '')}</td>
+      <td style="white-space:nowrap">${['failed', 'done'].includes(j.status)
+        ? `<button class="btn small" data-act="vg-detail" data-id="${esc(j.id)}">详情</button> <button class="btn small" data-act="vg-retry" data-id="${esc(j.id)}">重试</button>`
+        : ''}</td>
+    </tr>`).join('')}
+  </tbody></table></div>`;
+}
+
+async function renderVideoGen(token) {
+  const [cfg, jobData] = await Promise.all([
+    api('/videogen/products'),
+    api('/videogen/jobs?limit=20'),
+  ]);
+  const products = cfg.products || [];
+  VG_STATE.jobs = jobData.jobs || [];
+  if (VG_STATE.product && !products.some(p => p.productId === VG_STATE.product)) { VG_STATE.product = ''; VG_STATE.productAdj = ''; }
+  const picked = products.find(p => p.productId === VG_STATE.product);
+  if (picked) VG_STATE.productAdj = picked.adjective || '';
+  const cards = products.map(p => `
+    <button class="vg-product ${VG_STATE.product === p.productId ? 'on' : ''}" data-act="vg-pick" data-product="${esc(p.productId)}" data-adj="${esc(p.adjective || '')}"
+      style="display:inline-flex;align-items:center;gap:8px;padding:9px 14px;margin:0 8px 8px 0;border:1px solid ${VG_STATE.product === p.productId ? 'var(--accent,#4c8bf5)' : 'var(--line,#333)'};border-radius:8px;background:${VG_STATE.product === p.productId ? 'rgba(76,139,245,.14)' : 'transparent'};color:inherit;cursor:pointer;font-size:13px">
+      <span>📦</span><span><b>${esc(p.productId)}</b>${p.adjective ? ` <span class="muted">· ${esc(p.adjective)}</span>` : ''}</span>
+      ${p.outputCount ? `<span class="pill ok">成品 ${p.outputCount}</span>` : ''}
+    </button>`).join('');
+
+  const hasRunning = VG_STATE.jobs.some(j => j.status === 'running');
+
+  writeIfPage(`
+    <div class="notice">选一个商品、填好提示词，点「确定生成」<b>立即开工</b>：后台拉起 AI 会话按《Montage 主控工作流 SOP》分阶段执行（脚本→配音→4A 去字→4B 合成→4C 封面导出），下方进度会实时刷新；成片落到该商品目录下的「${esc(cfg.outputFolder || '生成视频')}」文件夹，可在「成品视频」页查看。</div>
+    <div class="muted small" style="margin-top:8px">阶段：0 开工路由 → 1 切片核验 → 2 脚本选片 → 3 配音配乐 → 4A 冻结去字 → 4B 合成自检 → 4C 封面导出。4 个门禁由 AI 按 Montage 验收清单自检并写进进度。红线：单源 ≤30%、只用现成切片、音字同源（tts_lines_meta.json）。</div>
+    <div class="section-title" style="margin-top:14px">选择商品</div>
+    <div style="margin-bottom:6px">${cards || '<span class="muted small">还没有商品，先去素材入库。</span>'}</div>
+    <div class="section-title" style="margin-top:14px">生成提示词</div>
+    <textarea id="vg-prompt" rows="4" placeholder="描述要生成的视频内容，例如：用这个商品的卖点做一条 15 秒口播短视频，突出使用体验…" style="width:100%;box-sizing:border-box;font-size:14px">${esc(VG_STATE.prompt || '')}</textarea>
+    <div class="row" style="margin-top:12px">
+      <button class="btn primary" data-act="vg-submit">确定生成</button>
+      <span class="muted small" id="vg-hint">${VG_STATE.product ? `已选商品：${esc(VG_STATE.product)}${VG_STATE.productAdj ? ` · ${esc(VG_STATE.productAdj)}` : ''}` : '请先点选一个商品，再填提示词。'}</span>
+    </div>
+    <div class="divider"></div>
+    <div class="section-title">生成任务（最近 20 条）${hasRunning ? '<span class="pill warn" style="margin-left:8px">执行中，进度自动刷新</span>' : ''}</div>
+    <div id="vg-jobs-box">${vgJobsHtml(VG_STATE.jobs)}</div>
+  `, token);
+  if (hasRunning) vgEnsurePoll(); else vgStopPoll();
+  // 有任务就跑秒级计时（含已完成任务的冻结时长），离开页签时由导航逻辑停止
+  if (VG_STATE.jobs.length) vgEnsureTicker(); else vgStopTicker();
+  vgTickDurs();
+}
+
+/* ---------- ⑥ 成品视频（按商品浏览） ---------- */
+async function renderFinished(token) {
+  const cfg = await api('/videogen/products');
+  const products = cfg.products || [];
+  if (FIN_STATE.product && !products.some(p => p.productId === FIN_STATE.product)) FIN_STATE.product = '';
+
+  if (!FIN_STATE.product) {
+    const cards = products.map(p => `
+      <button class="card" data-act="fin-product" data-product="${esc(p.productId)}"
+        style="text-align:left;cursor:pointer;color:inherit">
+        <div class="row spread"><h3>📦 ${esc(p.productId)}</h3><span class="pill ${p.outputCount ? 'ok' : 'muted'}">${p.outputCount || 0} 个成品</span></div>
+        ${p.adjective ? `<div class="muted small" style="margin-top:2px">${esc(p.adjective)}</div>` : ''}
+        <div class="meta">${p.latestOutputAt ? '最近生成 ' + esc(p.latestOutputAt.slice(0, 10)) : '还没有成品视频'}</div>
+      </button>`).join('');
+    writeIfPage(`<div class="section-title">商品列表 · 点进去看成品视频</div>
+      ${cards ? `<div class="grid cards">${cards}</div>` : '<div class="empty">还没有商品，先去素材入库。</div>'}`, token);
+    return;
+  }
+
+  const data = await api('/videogen/outputs?product=' + encodeURIComponent(FIN_STATE.product));
+  const outs = (data.products || []).flatMap(p => p.outputs || []);
+  const vid = v => `/api/videogen/file?product=${encodeURIComponent(FIN_STATE.product)}&name=${encodeURIComponent(v.name)}`;
+  writeIfPage(`
+    <div class="row" style="margin-bottom:14px"><button class="btn small" data-act="fin-back">← 返回商品列表</button>
+      <h3 style="margin:0">📦 ${esc(FIN_STATE.product)}</h3><span class="muted small">${outs.length} 个成品视频</span></div>
+    ${outs.length ? `<div class="grid cards">${outs.map(v => `
+      <div class="card">
+        <video controls preload="metadata" src="${vid(v)}" style="width:100%;max-height:220px;background:#000"></video>
+        <div class="row spread" style="margin-top:8px"><span title="${esc(v.name)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(v.name)}</span></div>
+        <div class="meta">${(v.size / 1048576).toFixed(1)} MB · ${esc(v.mtime.slice(0, 16).replace('T', ' '))}</div>
+        <div class="row" style="margin-top:10px"><button class="btn small" data-act="fin-preview" data-product="${esc(FIN_STATE.product)}" data-name="${esc(v.name)}">预览</button>
+          <a class="btn small primary" href="${vid(v)}&download=1" download>下载</a></div>
+      </div>`).join('')}</div>`
+      : `<div class="empty">「${esc(FIN_STATE.product)}」还没有成品视频。去「视频生成」提交一个任务吧。</div>`}
+  `, token);
+}
+
 async function renderCompose(token) {
   let items = [];
   for (const id of state.selected) {
@@ -1112,7 +1465,7 @@ async function renderOutputs(token) {
         <div class="row" style="margin-top:12px"><button class="btn small" data-act="recipe" data-id="${c.id}">查看配方 / 反查来源</button>
           ${c.output_file_key ? `<a class="btn small" href="/api/compositions/${c.id}/file" target="_blank">预览</a>
             <a class="btn small primary" href="/api/compositions/${c.id}/file?download=1" download>下载</a>` : ''}</div>
-      </div>`).join('')}</div>` : '<div class="empty">还没有产出。去「组合台」排一段并导出。</div>'}`, token);
+      </div>`).join('')}</div>` : '<div class="empty">还没有历史产出。历史配方由旧组合台导出（底层功能保留）。</div>'}`, token);
 }
 async function openRecipe(id) {
   const r = await api(`/compositions/${id}/recipe`);
@@ -1161,6 +1514,123 @@ async function onClick(e) {
   const a = act.dataset.act, id = act.dataset.id;
   try {
     switch (a) {
+      /* ---- 视频生成 / 成品视频 ---- */
+      case 'vg-pick': {
+        VG_STATE.product = act.dataset.product;
+        VG_STATE.productAdj = act.dataset.adj || '';
+        const hint = $('#vg-hint'); if (hint) hint.textContent = `已选商品：${VG_STATE.product}${VG_STATE.productAdj ? ` · ${VG_STATE.productAdj}` : ''}`;
+        $$('[data-act="vg-pick"]').forEach(b => {
+          const on = b.dataset.product === VG_STATE.product;
+          b.classList.toggle('on', on);
+          b.style.borderColor = on ? 'var(--accent,#4c8bf5)' : 'var(--line,#333)';
+          b.style.background = on ? 'rgba(76,139,245,.14)' : 'transparent';
+        });
+        break;
+      }
+      case 'vg-submit': {
+        const prompt = ($('#vg-prompt')?.value || '').trim();
+        VG_STATE.prompt = prompt;
+        if (!VG_STATE.product) return toast('请先点选一个商品', true);
+        if (!prompt) return toast('请填生成提示词', true);
+        const r = await api('/videogen/jobs', { method: 'POST', body: { productId: VG_STATE.product, prompt } });
+        toast('已开工：后台 AI 正在按 SOP 生成，进度见下方任务表');
+        vgEnsurePoll();
+        await renderVideoGen(); break;
+      }
+      case 'vg-retry': {
+        await api(`/videogen/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+        toast('已重新开工');
+        vgEnsurePoll();
+        await renderVideoGen(); break;
+      }
+      case 'vg-detail': {
+        const [jd, lg] = await Promise.all([
+          api(`/videogen/jobs/${encodeURIComponent(id)}`),
+          api(`/videogen/jobs/${encodeURIComponent(id)}/log?tail=60`),
+        ]);
+        const j = jd.job || {};
+        const reason = String(j.note || '无').replace(/^失败：/, '');
+        const isLogin = /登录|login|401|authentication|unauthorized/i.test(reason);
+        const lines = (lg.lines || []).map(l => {
+          const kind = l.kind || '';
+          const text = l.detail || l.text || l.event || l.raw || '';
+          const color = kind === 'failed' || l.isError ? '#ff9d9d' : (kind === 'exit' ? '#f4c66c' : '#b8c6da');
+          return `<div style="margin:2px 0;color:${color};white-space:pre-wrap;word-break:break-word"><span class="muted small">${esc((l.t || '').slice(11, 19))}</span> <b>[${esc(kind)}]</b> ${esc(String(text).slice(0, 400))}</div>`;
+        }).join('');
+        openModal(`<h3 style="margin:0 0 10px;font-size:16px">任务详情 · ${esc(String(id).slice(0, 16))}</h3>
+          <div class="muted small" style="margin-bottom:10px">商品 ${esc(j.productId || '')} · 状态 ${esc(j.status || '')} · ${esc((j.createdAt || '').slice(0, 16).replace('T', ' '))}</div>
+          <div class="section-title">失败 / 结果原因</div>
+          <div style="background:#2a1719;border:1px solid #7a3535;border-radius:8px;padding:10px 12px;color:#ffc9c9;line-height:1.6;word-break:break-word;margin-bottom:6px">${esc(reason)}</div>
+          ${isLogin ? `<div class="notice" style="margin-bottom:14px;line-height:1.7">后台 CLI 登录已过期，网页账号不受影响。修复：终端运行 <code style="background:#0008;padding:2px 6px;border-radius:4px;user-select:all">${esc(VG_CLI_LOGIN)}</code> → 输入 <code style="background:#0008;padding:2px 6px;border-radius:4px">/login</code> 在浏览器完成登录（已登录则先 <code style="background:#0008;padding:2px 6px;border-radius:4px">/logout</code>），然后回本页点「重试」。</div>` : ''}
+          <div class="section-title">执行日志（最后 ${lg.lines ? lg.lines.length : 0} 条 / 共 ${lg.totalLines || 0} 条）</div>
+          <div style="background:#0d121a;border:1px solid var(--line,#333);border-radius:8px;padding:10px 12px;max-height:340px;overflow:auto;font:12px/1.6 ui-monospace,Menlo,monospace">${lines || '<div class="muted">无日志</div>'}</div>
+          <div class="muted small" style="margin-top:8px">日志文件：${esc(lg.logFile || '—')}</div>`);
+        break;
+      }
+      case 'fin-product': FIN_STATE.product = act.dataset.product; pageSnapshots.delete('finished'); await render(); break;
+      case 'fin-back': FIN_STATE.product = ''; pageSnapshots.delete('finished'); await render(); break;
+      case 'fin-preview': {
+        // 二级弹窗播放成品，不切走当前页面；关闭时自动停播
+        const product = act.dataset.product, name = act.dataset.name;
+        const src = `/api/videogen/file?product=${encodeURIComponent(product)}&name=${encodeURIComponent(name)}`;
+        openModal(`
+          <h3 style="margin:0 40px 12px 0;font-size:15px">${esc(name)}</h3>
+          <video id="fin-preview-video" controls autoplay playsinline preload="metadata"
+            style="width:100%;max-height:65vh;background:#000;border-radius:8px" src="${esc(src)}"></video>
+          <div class="row" style="margin-top:12px">
+            <a class="btn small primary" href="${esc(src)}&download=1" download>下载</a>
+            <span class="muted small">Esc 或点空白处关闭</span>
+          </div>`);
+        break;
+      }
+      /* ---- 内容库 V3（hub-contract-v3.0） ---- */
+      case 'v3-mode': V3_FILTER.mode = act.dataset.mode; await renderV3Lib(); break;
+      case 'v3-filter-clear':
+        Object.assign(V3_FILTER, { hasFace: '', shotMethod: '', contactStage: '', sceneType: '', fillState: '', phase: '', hecCode: '', sourceVideoId: '' });
+        await renderV3Lib(); break;
+      case 'v3-pick-file': {
+        const inp = document.createElement('input');
+        inp.type = 'file'; inp.accept = '.json,application/json';
+        inp.onchange = async () => {
+          const f = inp.files && inp.files[0]; if (!f) return;
+          V3_PAYLOAD_TEXT = await f.text();
+          const ta = $('#v3-payload'); if (ta) ta.value = V3_PAYLOAD_TEXT;
+          toast(`已读取 ${f.name}`);
+        };
+        inp.click(); break;
+      }
+      case 'v3-validate':
+      case 'v3-import': {
+        const text = ($('#v3-payload')?.value || '').trim();
+        if (!text) return toast('请先粘贴或读取 v3.0 载荷 JSON', true);
+        let payload, mediaFiles;
+        try { payload = JSON.parse(text); } catch (e) { return toast(`JSON 解析失败：${e.message}`, true); }
+        const mapText = ($('#v3-media-map')?.value || '').trim();
+        V3_PAYLOAD_TEXT = text; V3_MEDIA_MAP = mapText;
+        if (mapText) {
+          try { mediaFiles = JSON.parse(mapText); } catch (e) { return toast(`路径映射 JSON 解析失败：${e.message}`, true); }
+        }
+        const resultEl = $('#v3-import-result');
+        try {
+          if (a === 'v3-validate') {
+            const r = await api('/hub-contract/validate', { method: 'POST', body: { payload } });
+            if (resultEl) resultEl.innerHTML = r.ok
+              ? '<span class="pill manual">校验通过（0 错误），可导入</span>'
+              : `<span class="pill biz">校验未通过（${r.errors.length} 项）</span><div style="margin-top:4px;color:var(--danger,#e5484d)">${esc(r.errors.slice(0, 10).join('；'))}</div>`;
+          } else {
+            const r = await api('/hub-contract/import', { method: 'POST', body: { payload, mediaFiles } });
+            if (resultEl) resultEl.innerHTML = `<span class="pill manual">导入成功</span> · ${esc(r.sourceVideoId?.slice(0, 12) || '')} · rev ${esc(String(r.tagRev || '').slice(0, 10))}
+              · ${r.counts?.clips || 0} 片 / ${r.counts?.visualSpans || 0} 窗 / ${r.counts?.semanticGroups || 0} 组
+              · 静音 ${r.mediaVerified ? '通过' : '未通过'} <span class="muted small">${esc(r.mediaVerifyDetail || '')}</span>`;
+            toast(`导入完成：${r.created ? '新版本' : '覆盖同版本'}`);
+            await renderV3Lib();
+          }
+        } catch (err) {
+          if (resultEl) resultEl.innerHTML = `<span style="color:var(--danger,#e5484d)">导入失败：${esc(err.message)}</span>`;
+          throw err;
+        }
+        break;
+      }
       /* ---- 素材入库测试 ---- */
       case 'itest-start': {
         const productId = $('#it-product').value.trim();
@@ -1329,6 +1799,17 @@ async function onClick(e) {
         await openTagPicker(gs); break;
       }
       case 'seg-add-tag': await openTagPicker([act.dataset.guid]); break;
+      case 'seg-delete': {
+        const sid = act.dataset.id;
+        const label = act.dataset.label || sid;
+        if (!window.confirm(`删除切片 ${label}？\n\n会从素材库移除，切片文件和关键帧移到外置盘回收站（可恢复）；组合台引用与打标关联一并清除。`)) break;
+        const r = await api('/auto-clips/delete', { method: 'POST', body: { id: sid, confirm: 'DELETE' } });
+        state.selected = state.selected.filter(cid => cid !== Number(r.clipId));
+        state.promoted.delete(sid);
+        state.segBatch.delete(act.dataset.guid || '');
+        toast(`已删除 ${label}，文件在回收站：${r.trashDir || 'raw/.trash'}`);
+        await renderLibrary(); break;
+      }
       case 'seg-untag': {
         await api('/tag-library/apply', { method: 'POST', body: { guids: [act.dataset.guid], tagIds: [Number(id)], mode: 'remove' } });
         toast('已移除该 Tag'); await render(); break;
@@ -1432,6 +1913,11 @@ async function onClick(e) {
 async function onChange(e) {
   const f = e.target.dataset.filter;
   if (f) { state.modalCtx.filters[f] = e.target.value; renderLibrary(); }
+  const v3 = e.target.dataset.v3;
+  if (v3) {
+    V3_FILTER[v3] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    await renderV3Lib();
+  }
   if (e.target.id === 'seg-product') { SEG_FILTER.product = e.target.value; renderLibrary(); }
   // Tag 库卡片上的取色器：change（选定颜色）才提交，click 不处理
   if (e.target.dataset.act === 'taglib-color') {

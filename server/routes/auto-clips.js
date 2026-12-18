@@ -238,6 +238,8 @@ function scan() {
           duration: (s.duration_sec || s.cut?.actual_duration || 0),
           clipRel: path.posix.join(prod.name, 'segments', vid.name, relClip),
           frameRel: frameVersion != null ? path.posix.join(prod.name, 'segments', vid.name, relFrame) : null,
+          // tags.json 相对路径：目录名才是真实落点，不能用 product_id（字段值可能与目录名不同）
+          tagRel: path.posix.join(prod.name, 'segments', vid.name, 'tags.json'),
           frameVersion,
           segmentType: s.segment_type || null,
           strategy: s.segment_strategy || null,
@@ -505,6 +507,88 @@ router.post('/promote', (req, res) => {
   audit(req.user.id, 'auto_clip_promote', 'clip', clip.id, { segment: sid, fileKey });
   invalidateDashboard();
   res.json({ clipId: clip.id, fileKey, summary: clip.summary });
+});
+
+/**
+ * 删除单条真实切片（素材库卡片上的删除按钮）。
+ *
+ * 卡片是从 raw/<商品ID>/segments/<视频ID>/tags.json 扫描出来的，所以真正删掉一张
+ * 卡片必须三处一起动，否则下次扫描它会复活：
+ *   1) tags.json 里移除该 segment 条目；
+ *   2) 切片 mp4 + 关键帧 jpg 移出原目录；
+ *   3) 数据库里的 clip / clip_tag / composition_item / segment_tag 关联。
+ *
+ * 文件不直接 rm，而是移到 raw/.trash/<时间戳>/ 下（外置盘内 rename，秒级），
+ * 万一删错还能从回收站捞回。数据库关联无法回滚，因此要 confirm 二次确认。
+ */
+router.post('/delete', (req, res) => {
+  const sid = String(req.body?.id || '');
+  if (String(req.body?.confirm || '') !== 'DELETE')
+    return res.status(400).json({ error: '需提交 confirm="DELETE" 确认删除' });
+
+  const item = collect(true).find(x => x.id === sid);
+  if (!item) return res.status(404).json({ error: '素材不存在（可能已被删除）' });
+
+  const rawRoot = config.paths.raw;
+  const tagRel = item.tagRel || path.posix.join(item.productId, 'segments', item.videoId, 'tags.json');
+  const tagFile = path.join(rawRoot, tagRel);
+  const clipAbs = path.join(rawRoot, item.clipRel);
+  const frameAbs = item.frameRel ? path.join(rawRoot, item.frameRel) : null;
+
+  // 路径防逃逸：三个文件都必须落在 raw/ 下
+  const inRaw = p => fs.existsSync(p) && fs.realpathSync(p).startsWith(fs.realpathSync(rawRoot) + path.sep);
+  if (!inRaw(tagFile) || !inRaw(clipAbs))
+    return res.status(403).json({ error: '文件路径非法，拒绝删除' });
+
+  let doc;
+  try { doc = JSON.parse(fs.readFileSync(tagFile, 'utf8')); }
+  catch { return res.status(500).json({ error: 'tags.json 读取失败' }); }
+  const segs = Array.isArray(doc.segments) ? doc.segments : [];
+  const idx = segs.findIndex(s => String(s.segment_id) === String(item.segmentId));
+  if (idx < 0) return res.status(409).json({ error: 'tags.json 里已找不到该段，未改动文件' });
+
+  // 1) 文件移到回收站（同盘 rename，保留相对路径便于恢复）
+  const trashDir = path.join(rawRoot, '.trash', new Date().toISOString().replace(/[:.]/g, '-'));
+  const moved = [];
+  const moveToTrash = (abs, rel) => {
+    if (!abs || !fs.existsSync(abs)) return;
+    const dst = path.join(trashDir, rel);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.renameSync(abs, dst);
+    moved.push(rel);
+  };
+  try {
+    moveToTrash(clipAbs, item.clipRel);
+    moveToTrash(frameAbs, item.frameRel);
+  } catch (e) {
+    return res.status(500).json({ error: '文件移到回收站失败，未改动 tags.json：' + e.message });
+  }
+
+  // 2) tags.json 移除该段（文件已移走才改，避免卡片复活或留下指向丢失文件的记录）
+  segs.splice(idx, 1);
+  doc.segments = segs;
+  doc.segment_count = segs.length;
+  fs.writeFileSync(tagFile, JSON.stringify(doc, null, 2) + '\n');
+
+  // 3) 数据库关联清理：file_key 与 promote 时写入的保持一致
+  const fileKey = '../raw/' + item.clipRel;
+  const clipRow = db.prepare('SELECT id FROM clip WHERE file_key=?').get(fileKey);
+  const tx = db.transaction(() => {
+    if (clipRow) {
+      // composition_item 没有 ON DELETE CASCADE，必须先删引用再删 clip
+      db.prepare('DELETE FROM composition_item WHERE clip_id=?').run(clipRow.id);
+      db.prepare('DELETE FROM clip_tag WHERE clip_id=?').run(clipRow.id);
+      db.prepare('DELETE FROM clip WHERE id=?').run(clipRow.id);
+    }
+    db.prepare('DELETE FROM segment_tag WHERE guid=?').run(item.guid);
+  });
+  tx();
+
+  audit(req.user.id, 'auto_clip_delete', 'clip', clipRow ? clipRow.id : null,
+    { segment: sid, guid: item.guid, fileKey, moved, productId: item.productId, videoId: item.videoId });
+  invalidateDashboard();
+  collect(true); // 让缓存立即反映删除结果
+  res.json({ ok: true, id: sid, moved, trashDir, clipId: clipRow ? clipRow.id : null });
 });
 
 module.exports = router;
