@@ -209,7 +209,7 @@ def main():
     ap.add_argument('--product', help='只处理指定商品 ID')
     ap.add_argument('--video', help='只处理指定视频 ID')
     ap.add_argument('--limit', type=int, default=0, help='最多处理几条视频（全场）')
-    ap.add_argument('--raw-root', default=os.environ.get('HUB_SSD_ROOT', '/Volumes/HDD/raw'))
+    ap.add_argument('--raw-root', default=os.path.join(os.environ.get('HUB_HDD_ROOT') or '/Volumes/HDD', 'raw'))
     ap.add_argument('--dry-run', action='store_true', help='只打印不写盘')
     ap.add_argument('--force', action='store_true', help='已分类的视频也重跑')
     args = ap.parse_args()

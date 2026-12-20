@@ -5,8 +5,10 @@ const { execSync } = require('node:child_process');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const ROOT = path.resolve(__dirname, '..');
-const SSD = path.resolve(process.env.HUB_SSD_ROOT || '/Volumes/HubSSD');
-const HDD = path.resolve(process.env.HUB_HDD_ROOT || '/Volumes/HubHDD');
+// 默认使用外置 HDD（/Volumes/HDD）；新机器无外置盘时必须在 .env 中显式指定 HUB_HDD_ROOT 替代。
+// SSD 默认放仓库内 .dev-data/ssd（存放 SQLite / 代理 / 下载引擎元数据），也可通过 HUB_SSD_ROOT 覆盖。
+const SSD = path.resolve(process.env.HUB_SSD_ROOT || path.join(ROOT, '.dev-data', 'ssd'));
+const HDD = path.resolve(process.env.HUB_HDD_ROOT || '/Volumes/HDD');
 
 // 外置盘没插时 macOS 会把 /Volumes/HDD 变成普通文件夹；此时必须拒绝启动，
 // 否则下载会悄悄落到内置盘。仅对 /Volumes/ 下的路径强制校验挂载点。

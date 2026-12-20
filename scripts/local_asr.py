@@ -31,7 +31,8 @@ WHISPER_DIR = ROOT / "vendor" / "whisper.cpp"
 WHISPER_CLI = WHISPER_DIR / "build" / "bin" / "whisper-cli"
 MODEL = WHISPER_DIR / "models" / "ggml-base.bin"
 FFMPEG = ROOT / "bin" / "ffmpeg"
-HDD_RAW = Path("/Volumes/HDD/raw")
+HDD_ROOT = Path(os.environ.get("HUB_HDD_ROOT") or "/Volumes/HDD")
+HDD_RAW = HDD_ROOT / "raw"
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
 
 

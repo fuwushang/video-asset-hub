@@ -9,14 +9,18 @@ export PATH="$ROOT/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 # shell 也需要 .env 里的路径；Node 侧由 dotenv 自己读
 if [ -f "$ROOT/.env" ]; then set -a; . "$ROOT/.env"; set +a; fi
 
-HDD_ROOT="${HUB_HDD_ROOT:-/Volumes/HDD}"
-SSD_ROOT="${HUB_SSD_ROOT:-$ROOT/.dev-data/ssd}"
+export HUB_HDD_ROOT="${HUB_HDD_ROOT:-/Volumes/HDD}"
+export HUB_SSD_ROOT="${HUB_SSD_ROOT:-$ROOT/.dev-data/ssd}"
+HDD_ROOT="$HUB_HDD_ROOT"
+SSD_ROOT="$HUB_SSD_ROOT"
 DOWNLOAD_PORT="${PORT:-3000}"
 
 # 外置盘必须真的挂载，避免拔盘后下载落到内置盘
-case "$HDD_ROOT" in
-  /Volumes/*) mount | grep -q " on $HDD_ROOT " || { echo "外置盘未挂载，拒绝启动：$HDD_ROOT" >&2; exit 1; } ;;
-esac
+for vol_dir in "$HDD_ROOT" "$SSD_ROOT"; do
+  case "$vol_dir" in
+    /Volumes/*) mount | grep -q " on $vol_dir " || { echo "外置盘未挂载，拒绝启动：$vol_dir" >&2; exit 1; } ;;
+  esac
+done
 mkdir -p "$HDD_ROOT/raw/.data" "$HDD_ROOT/clips" "$HDD_ROOT/output" "$SSD_ROOT/db"
 
 if [ ! -x "$ROOT/vendor/wujie/.venv/bin/python" ]; then

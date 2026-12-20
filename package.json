@@ -10,7 +10,10 @@
     "dev": "node server/index.js",
     "dev:hub": "node server/index.js",
     "seed:demo": "node scripts/seed-demo.js",
-    "test:flow": "node scripts/test-flow.js"
+    "test:flow": "node scripts/test-flow.js",
+    "agent:doctor": "node scripts/agent-doctor.js",
+    "agent:bootstrap": "node scripts/agent-bootstrap.js",
+    "agent:verify": "node scripts/agent-verify.js"
   },
   "engines": {
     "node": ">=20"
