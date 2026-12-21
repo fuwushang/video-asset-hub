@@ -174,3 +174,16 @@ node scripts/agent-verify.js --login-test --contract-sample /path/to/03_真实�
 5. **HEC 词表差异**：`scripts/hec_dictionary.json` 含 20 个 code（`H1–H7`, `E0–E7`, `C1–C5`），而 `server/hub-contract.js`（`hub-contract-v3.0`）仅放行 18 个 code（`H1–H6`, `E0–E7`, `C1–C4`）。联调时注意勿混用。
 6. **`videogen` 包含来源机器默认路径**：`server/routes/videogen.js` 和 `server/videogen-runner.js` 默认指向原作者本机路径，新机器启用前必须在 `.env` 覆盖 `VIDEOGEN_*`。
 7. **待加固安全项**：`POST /api/auth/register` 当前无邀请码限制且直接授予 `owner` 权限；`server/routes/hub-contract.js` 当前未挂载登录/API Key 鉴权；`server/routes/ingest-test.js` 对 `productId` 缺少路径字符校验。**云端对外网暴露前请务必先向使用者提示并完成加固。**
+8. **系统 Node 版本过低（必查，2026-12-21 新机器实测）**：`scripts/start.sh` 会把 `/usr/local/bin` 提到 `PATH` 最前。若该目录下的 `node` 是旧版（实测为 `v14.17.3`），服务会报 `Cannot find module 'node:fs'` 或 `SyntaxError: Unexpected token '||='`，且进程启动即退出。
+   - **解法**：确认可用 Node（`node -v` 需 `>=20`），在仓库 `bin/` 下建软链 `bin/node`、`bin/npm`、`bin/npx` 指向该 Node 的 `bin/` 目录。`bin/` 已在 `.gitignore` 中，软链不入库；`start.sh` 中 `$ROOT/bin` 位于 `PATH` 最前，会优先命中。
+9. **代理导致外网下载极慢**：若机器设置了 `HTTP_PROXY`，官方 PyPI / evermeet 实测只有 30–70 KB/s，`pip install` 十几分钟无进展。
+   - **解法**：pip 统一加国内镜像 `-i https://pypi.tuna.tsinghua.edu.cn/simple`（实测 10 MB/s）；`ffmpeg` 用 `pip install imageio-ffmpeg`，从其 wheel 中取内置静态二进制软链到 `bin/ffmpeg`；`ffprobe` 从 `https://evermeet.cx/ffmpeg/ffprobe-7.1.1.zip` 单独下载（约 25 MB，慢通道需数分钟），解压后放入 `bin/ffprobe`。
+10. **Homebrew 可能不可用**：实测 `homebrew-core` 为 shallow clone，GitHub API 凭据失效，`brew install ffmpeg` 报 `no bottle available`，`brew search` 报认证错误。此时不要死磕 brew，直接走第 9 条的二进制方案。
+11. **Playwright chromium 下载慢且非必需**：`vendor/wujie` 的取链逻辑支持 `CHROME_PATH`，会优先用系统 Chrome。macOS 若已装 `/Applications/Google Chrome.app`，可跳过 chromium 下载，避免 `setup.sh` 卡在 `playwright install chromium`；`scripts/start.sh` 已自动注入该变量。
+12. **本地回环请求被代理拦截**：`curl http://127.0.0.1:PORT` 会走代理而报 `Failed to connect`，`agent-verify.js` 的 Node `fetch` 也可能 `ECONNREFUSED`。
+   - **解法**：curl 一律加 `--noproxy '*'`；运行验收脚本前清掉代理：`env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy node scripts/agent-verify.js --login-test --json`。
+13. **WorkBuddy 沙箱中后台进程保活**：普通 Bash 会话里用 `&` 或 `nohup` 拉起的进程会随命令结束被回收，`scripts/start.sh` 用 `&` 拉起子进程后自身退出，也会导致两服务随后消失（端口探测出现 `HTTP 000`）。
+   - **解法**：把两个服务各自作为**常驻后台任务**启动，并让 server 进程前台 `exec`，不要通过会自行退出的 `start.sh`：
+     - 工具台：`cd <repo> && export PATH="$PWD/bin:$PATH" && set -a && . ./.env && set +a && exec node server/index.js`
+     - 下载页：`cd <repo>/vendor/wujie && export PATH="<repo>/bin:$PATH" && set -a && . <repo>/.env && set +a && export PORT=3000 WUJIE_DATA_DIR="<repo>/.dev-data/ssd/wujie-data" WUJIE_OUTPUT_DIR="$HUB_HDD_ROOT/raw" WUJIE_PYTHON="$PWD/.venv/bin/python" PLAYWRIGHT_BROWSERS_PATH="$PWD/.browsers" CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" && exec node wujie/server.mjs`
+   - 普通终端手动部署不受此条限制，直接 `bash scripts/start.sh` 即可。
