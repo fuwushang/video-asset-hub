@@ -6,6 +6,9 @@ node_modules/
 bin/ffmpeg
 bin/ffprobe
 bin/cloudflared
+bin/node
+bin/npm
+bin/npx
 *.log
 .DS_Store
 .hub.pid
