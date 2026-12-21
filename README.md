@@ -70,7 +70,7 @@ node scripts/agent-doctor.js --json
 | :--- | :--- | :--- |
 | **1. 存储位置 `HUB_HDD_ROOT`**（**必问，绝不能跳过**） | `.env` 未显式设置 `HUB_HDD_ROOT`，或 `/Volumes/HDD` 未挂载 | “项目默认将视频素材、切片与成品存放在外置硬盘 **`/Volumes/HDD`**。请指定你这台电脑的实际存取位置：是有外置硬盘（请告诉我挂载路径），还是指定一个本地目录作为替代路径？另外数据库/元数据目录 `HUB_SSD_ROOT`（默认仓库内 `.dev-data/ssd`）是否需要一并修改？” |
 | **2. 密钥与初始密码**（必问） | `.env` 缺少或仍使用默认 `HUB_SESSION_SECRET` / `HUB_ADMIN_PASSWORD` / `HUB_OWNER_PASSWORD` | “是否允许工具自动生成随机强密钥与初始账号密码写入 `.env`（不会在对话中回显明文），还是由你指定 `admin` / `owner` / `mate1` / `mate2` 的密码？” |
-| **3. `vendor/wujie` 下载服务**（必装依赖） | 缺少 `vendor/wujie/.venv/bin/python` 或 `wujie/server.mjs` | “本仓库已包含无界下载服务源码 `vendor/wujie`，但运行依赖尚未安装。请确认执行 `cd vendor/wujie && bash setup.sh`（会创建 `.venv` 并准备浏览器）。” |
+| **3. `vendor/wujie` 下载服务**（必装依赖） | 缺少 `vendor/wujie/.venv/bin/python`（源码 `vendor/wujie/wujie/server.mjs` 已随仓库提供） | “本仓库已包含无界下载服务源码 `vendor/wujie`，但运行依赖尚未安装。请确认执行 `cd vendor/wujie && bash setup.sh`（会创建 `.venv` 并准备浏览器）。” |
 | **4. 自动切片环境**（按需） | 缺少 `vendor/commerce-video-diagnosis/.venv` | “是否同时部署自动切片打标依赖 `vendor/commerce-video-diagnosis`？如果需要，请提供其仓库地址或本地路径。” |
 | **5. VLM 自动打标**（按需） | 需要运行 `scripts/hec_classify.py` 或带 VLM 的打标 | “请提供 `DASHSCOPE_API_KEY`、`VLM_ENDPOINT`、`VLM_MODEL`（写入 `.env`，不要提交到 git）。” |
 | **6. 视频生成 / Montage SOP**（按需） | 需要启用「视频生成」页面 | “请提供本机 `VIDEOGEN_SOP_ROOT`（含 `doc/workflow/Montage.md`）、`VIDEOGEN_CLI_BIN`（`codebuddy` 路径），并确认已执行 CLI `/login` 登录。” |

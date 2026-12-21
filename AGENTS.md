@@ -21,7 +21,7 @@
    - **【默认禁用 / 忽略】`cloudflared` 外网通道**：`cloudflared`（`scripts/tunnel.sh`、`scripts/tunnel-fixed.sh`）**仅用于云端服务器部署**，本地调试完全不需要。除非使用者明确提出“部署到云端并开外网隧道”，否则**不要安装 `cloudflared`、不要主动询问 `TUNNEL_DOMAIN`、也不要启动隧道**。
 3. **执行幂等初始化**（传入使用者确认的 `<存储路径>`）：
    ```bash
-   node scripts/agent-bootstrap.js --hdd-root <存储路径> --generate-secrets --link-ffmpeg --install
+   node scripts/agent-bootstrap.js --hdd-root "<存储路径>" --generate-secrets --link-ffmpeg --install
    ```
 4. **启动全部服务**（下载服务 + 内容库工具台）：
    ```bash
