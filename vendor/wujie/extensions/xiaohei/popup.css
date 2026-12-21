@@ -1,0 +1,47 @@
+* { box-sizing: border-box; }
+body {
+  width: 360px;
+  margin: 0;
+  padding: 14px;
+  font: 13px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #22242a;
+  background: #ffffff;
+}
+.hd { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 12px; }
+.name { font-size: 15px; font-weight: 600; }
+.sub { font-size: 11px; color: #7a7f8a; }
+.stats {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px;
+}
+.stats > div {
+  background: #f5f6f8; border: 1px solid #e8eaee; border-radius: 8px;
+  padding: 7px 4px; text-align: center;
+}
+.stats span { display: block; font-size: 16px; font-weight: 600; color: #1b1d22; }
+.stats label { display: block; font-size: 10px; color: #7a7f8a; margin-top: 1px; }
+.warn {
+  background: #fff2f0; border: 1px solid #f3c2bc; color: #a3261c;
+  border-radius: 8px; padding: 8px 10px; font-size: 12px; margin-bottom: 10px;
+}
+.hide { display: none; }
+.btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+button {
+  font: inherit; font-size: 12px; padding: 7px 6px; cursor: pointer;
+  border: 1px solid #d9dce2; border-radius: 7px; background: #fff; color: #22242a;
+}
+button:hover { background: #f5f6f8; }
+button.primary { background: #22242a; color: #fff; border-color: #22242a; }
+button.primary:hover { background: #3a3d45; }
+button.ghost { color: #8a8f99; }
+.msg { min-height: 18px; margin: 8px 0 6px; font-size: 11px; color: #2f7a52; }
+.msg.err { color: #b02b20; }
+textarea {
+  width: 100%; height: 110px; resize: vertical; padding: 7px 8px;
+  border: 1px solid #dfe2e7; border-radius: 7px;
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #33363d; background: #fafbfc;
+}
+.tips { margin-top: 10px; font-size: 11px; color: #5c616b; }
+.tips div { margin-bottom: 4px; }
+.tips b { color: #22242a; font-weight: 600; }
+.foot { margin-top: 8px; padding-top: 7px; border-top: 1px solid #eceef1; font-size: 10px; color: #9aa0aa; }

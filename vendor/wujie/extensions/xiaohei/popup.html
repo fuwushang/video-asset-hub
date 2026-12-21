@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>小黑助手</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="hd">
+    <div class="name">小黑助手</div>
+    <div class="sub">百应 · 只读复制视频链接</div>
+  </div>
+
+  <div class="stats">
+    <div><span id="sLast">0</span><label>本页抓到</label></div>
+    <div><span id="sTotal">0</span><label>累计唯一</label></div>
+    <div><span id="sDup">0</span><label>跨页重复</label></div>
+    <div><span id="sNominal">—</span><label>页面标称</label></div>
+  </div>
+
+  <div id="warn" class="warn hide"></div>
+
+  <div class="btns">
+    <button id="btnAll" class="primary">复制累计链接</button>
+    <button id="btnLast">复制本页</button>
+    <button id="btnExport">导出 txt</button>
+    <button id="btnClear" class="ghost">清空</button>
+  </div>
+
+  <div id="msg" class="msg"></div>
+
+  <textarea id="box" readonly placeholder="这里显示抓到的链接，可手动全选复制"></textarea>
+
+  <div class="tips">
+    <div><b>节奏</b>：每页间隔 ≥3 秒，一次任务 ≤10 页，不刷新同一商品页，不重复跑同一商品。</div>
+    <div><b>停手</b>：出现「共 0 个视频」「网络错误」「安全组件弹窗」或条数对不上，立即停止翻页，等次日。</div>
+    <div><b>交接</b>：复制后交给无界视频工具入队；本插件不下载、不去水印、不联网。</div>
+    <div><b>隔离</b>：一次只开一个百应商品页，换商品前先点「清空」，避免两个商品的链接混在一起。</div>
+  </div>
+
+  <div class="foot" id="foot">仅对 buyin.jinritemai.com 生效</div>
+  <script src="popup.js"></script>
+</body>
+</html>

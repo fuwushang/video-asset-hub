@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "小黑助手",
+  "version": "1.0.0",
+  "description": "百应「带货内容」只读复制视频链接：不发额外请求、不下载、不联网、不注入页面 UI。",
+  "minimum_chrome_version": "111",
+  "permissions": ["storage", "clipboardWrite", "clipboardRead"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "小黑助手 · 只复制百应视频链接"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://buyin.jinritemai.com/*"],
+      "js": ["src/hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": false
+    },
+    {
+      "matches": ["https://buyin.jinritemai.com/*"],
+      "js": ["src/bridge.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ]
+}

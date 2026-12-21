@@ -1,0 +1,7 @@
+/.venv/
+/.browsers/
+/work/node_modules/
+/instance/
+/wujie/data/
+__pycache__/
+.DS_Store

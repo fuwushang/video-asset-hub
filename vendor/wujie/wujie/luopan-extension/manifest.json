@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "无界视频 · 罗盘连接",
+  "version": "1.0.1",
+  "description": "在已登录的罗盘中按商品采集短视频链接，每批20条，回填本机无界视频。",
+  "permissions": ["scripting"],
+  "host_permissions": ["https://compass.jinritemai.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{
+    "matches": ["http://127.0.0.1:18787/*", "http://localhost:18787/*"],
+    "js": ["bridge.js"], "run_at": "document_start"
+  }]
+}

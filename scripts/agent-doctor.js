@@ -183,8 +183,8 @@ function runDoctor() {
       category: 'vendor_wujie',
       required: true,
       keys: ['vendor/wujie'],
-      reason: 'vendor/wujie（无界视频下载服务）不在本 git 仓库内，完整部署必须获取并安装',
-      promptForUser: '本仓库不包含 vendor/wujie 下载服务。请提供它的仓库地址或本地路径，以便部署到 vendor/wujie 并执行 setup.sh。',
+      reason: 'vendor/wujie（无界视频下载服务）源码已在仓库内，但运行依赖尚未安装',
+      promptForUser: '本仓库已包含 vendor/wujie 源码，请执行 cd vendor/wujie && bash setup.sh 安装运行依赖（.venv 与浏览器不入库）。',
     });
   }
   if (!segReady) {
