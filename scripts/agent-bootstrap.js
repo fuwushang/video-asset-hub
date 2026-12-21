@@ -216,7 +216,7 @@ function main() {
   // 4) 检查 vendor/wujie 提醒
   const wujiePython = path.join(ROOT, 'vendor', 'wujie', '.venv', 'bin', 'python');
   if (!fs.existsSync(wujiePython)) {
-    warnings.push('尚未检测到 vendor/wujie/.venv/bin/python；请向使用者获取 vendor/wujie 并执行 cd vendor/wujie && bash setup.sh');
+    warnings.push('尚未检测到 vendor/wujie/.venv/bin/python；源码已在仓库中，请执行 cd vendor/wujie && bash setup.sh 安装运行依赖');
   }
 
   // 5) 可选：安装 npm 依赖
